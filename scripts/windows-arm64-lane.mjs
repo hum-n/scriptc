@@ -10,7 +10,7 @@
  *   sources --out <dir> [--every N] [--shard i/n] [--filter regex]
  *     Copies each sampled program's sources (what the program may read
  *     relative to itself) into <dir>.
- *   run --arm64 <dir> --x64 <dir> --sources <dir> [--jobs N]
+ *   run --arm64 <dir> --x64 <dir> --sources <dir> [--jobs N] [--filter regex]
  *     Runs each program's two builds in the same fresh directory, so paths
  *     the program prints match, and compares stdout, stderr and exit code
  *     byte for byte. Writes results.json and a Markdown summary, and exits 1
@@ -174,9 +174,13 @@ function runExe(dir, exe, env) {
 }
 
 /** The x86_64 run's output as the arm64 build should print it: the
- * architecture names a program reads from process.arch and os.arch(). */
+ * architecture names a program reads from process.arch and os.arch(), and
+ * the default NaN. */
 const asArm64 = (text) =>
   text
+    // An operation that makes a NaN gives x86's default NaN, sign bit set,
+    // and ARM's, sign bit clear; Node shows the same split.
+    .replaceAll("fff8000000000000", "7ff8000000000000")
     .replaceAll("x86_64", "aarch64")
     .replaceAll("x64", "arm64")
     .replaceAll("AMD64", "ARM64");
@@ -194,6 +198,7 @@ async function run() {
   if (args.arm64 === undefined || args.x64 === undefined || args.sources === undefined)
     throw new Error("run needs --arm64, --x64 and --sources");
   const arm = JSON.parse(readFileSync(join(args.arm64, "manifest.json"), "utf8"));
+  if (args.filter) arm.programs = arm.programs.filter((p) => new RegExp(args.filter).test(p.name));
   const x64 = new Map(
     JSON.parse(readFileSync(join(args.x64, "manifest.json"), "utf8")).programs.map((p) => [p.name, p]),
   );
@@ -248,7 +253,14 @@ async function run() {
           asArm64(steady(expected[stream].toString("latin1"), expected.pid)) ===
           steady(actual[stream].toString("latin1"), actual.pid);
         const sameAsArm64 = () => expected.exit === actual.exit && alike("stdout") && alike("stderr");
-        if (actual.timedOut) result.status = "arm64 timed out";
+        if (actual.timedOut) {
+          result.status = "arm64 timed out";
+          result.detail = [
+            `x86_64 stdout:\n${expected.stdout.toString("utf8").slice(0, 2000)}`,
+            `arm64 stdout before the timeout:\n${actual.stdout.toString("utf8").slice(0, 2000)}`,
+            `arm64 stderr before the timeout:\n${actual.stderr.toString("utf8").slice(0, 2000)}`,
+          ].join("\n");
+        }
         else if (same(expected, actual)) result.status = actual.exit === program.exit ? "same" : "same, unexpected exit";
         else if (sameAsArm64()) result.status = "same but for the architecture or the run";
         else {

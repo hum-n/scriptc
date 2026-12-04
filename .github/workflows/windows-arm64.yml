@@ -16,7 +16,7 @@ on:
         description: Build every Nth corpus program (1 builds all of them)
         default: "4"
       filter:
-        description: Only corpus paths that match this regular expression
+        description: Only corpus paths that match this regular expression (with lanes, only the programs run)
         default: ""
       lanes:
         description: Run only the arm64 Windows step, on the builds of this earlier run (its id)
@@ -196,7 +196,8 @@ jobs:
         continue-on-error: true
         run: Add-MpPreference -ExclusionPath $env:GITHUB_WORKSPACE
       - name: Compare arm64 with x86_64
-        run: node scripts/windows-arm64-lane.mjs run --arm64 lane/arm64 --x64 lane/x64 --sources lane/sources --jobs 4
+        shell: bash
+        run: node scripts/windows-arm64-lane.mjs run --arm64 lane/arm64 --x64 lane/x64 --sources lane/sources --jobs 4 ${FILTER:+--filter "$FILTER"}
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always()
         with:
