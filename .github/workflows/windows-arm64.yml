@@ -1,8 +1,10 @@
-# Windows arm64: build the target's helper and runtime packs on macOS, run
-# the unit tests that reach them, cross-compile a corpus sample for both
+# Windows arm64: build the target's runtime pack and the x64 one on Linux,
+# run the unit tests that reach them, cross-compile a corpus sample for both
 # Windows targets, and run each program's two builds side by side on arm64
 # Windows (scripts/windows-arm64-lane.mjs). Runs on a push to this branch, or
-# by hand with a sample size.
+# by hand with a sample size. Everything but the last step runs on Linux:
+# hosted macOS runners are scarce, and the packs are Zig-built objects that do
+# not depend on the host.
 name: Windows arm64 lane
 
 on:
@@ -30,15 +32,14 @@ env:
 
 jobs:
   packs:
-    name: Helper, runtime packs and unit tests
-    runs-on: macos-15
-    timeout-minutes: 90
+    name: Helper and runtime packs
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
     env:
       SCRIPTC_CC: zigcc
       SCRIPTC_BUILD_CROSS: "1"
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-      - uses: ./.github/actions/zig
       - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4.3.0
         with:
           version: 11.1.3
@@ -46,12 +47,13 @@ jobs:
         with:
           node-version-file: .node-version
           cache: pnpm
+      - uses: ./.github/actions/llvm-linux
       - run: pnpm install --frozen-lockfile
-      - run: pnpm build
-      # The darwin pack is for the unit tests' host builds.
+      - uses: ./.github/actions/zig
+      # The host pack is for the unit tests' host builds.
       - uses: ./.github/actions/native-packages
         with:
-          target: darwin-arm64
+          target: linux-x64-gnu
       - uses: ./.github/actions/native-packages
         with:
           target: win32-arm64-msvc
@@ -60,40 +62,27 @@ jobs:
         with:
           target: win32-x64-msvc
           helper: "false"
-      - name: Unit tests
-        run: >-
-          pnpm exec vitest run
-          packages/compiler/src/backend/targets.test.ts
-          packages/compiler/src/backend/runtime-pack.test.ts
-          packages/compiler/src/backend/runtime-pack-targets.test.ts
-          packages/compiler/test/node-island-pack-hint.test.ts
-          packages/cli/test/native-output.test.ts
-          tests/harness/surface-manifest.test.ts
+      # The helper is a static executable, so the jobs below need no LLVM.
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: packs
           retention-days: 3
           path: |
-            packages/llvm-darwin-arm64/bin
+            packages/llvm-linux-x64-gnu/bin
             packages/runtime-win32-arm64-msvc/artifacts
             packages/runtime-win32-arm64-msvc/runtime-pack.json
             packages/runtime-win32-x64-msvc/artifacts
             packages/runtime-win32-x64-msvc/runtime-pack.json
 
-  build:
-    name: Cross-compile shard ${{ matrix.shard }}
+  unit:
+    name: Unit tests
     needs: packs
-    runs-on: macos-15
-    timeout-minutes: 120
-    strategy:
-      fail-fast: false
-      matrix:
-        shard: [0, 1, 2, 3]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
     env:
       SCRIPTC_CC: zigcc
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-      - uses: ./.github/actions/zig
       - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4.3.0
         with:
           version: 11.1.3
@@ -102,16 +91,59 @@ jobs:
           node-version-file: .node-version
           cache: pnpm
       - run: pnpm install --frozen-lockfile
-      - run: pnpm build
+      - uses: ./.github/actions/zig
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: packs
           path: packages
       # Artifacts drop the executable bit.
-      - run: chmod +x packages/llvm-darwin-arm64/bin/*
+      - run: chmod +x packages/llvm-linux-x64-gnu/bin/*
+      # Restored from the cache the packs job saved.
+      - uses: ./.github/actions/native-packages
+        with:
+          target: linux-x64-gnu
+          helper: "false"
+      - run: pnpm build
+      - run: >-
+          pnpm exec vitest run
+          packages/compiler/src/backend/targets.test.ts
+          packages/compiler/src/backend/runtime-pack.test.ts
+          packages/compiler/src/backend/runtime-pack-targets.test.ts
+          packages/compiler/test/node-island-pack-hint.test.ts
+          packages/cli/test/native-output.test.ts
+          tests/harness/surface-manifest.test.ts
+
+  build:
+    name: Cross-compile shard ${{ matrix.shard }}
+    needs: packs
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3, 4, 5, 6, 7]
+    env:
+      SCRIPTC_CC: zigcc
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4.3.0
+        with:
+          version: 11.1.3
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version-file: .node-version
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - uses: ./.github/actions/zig
+      - run: pnpm build
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: packs
+          path: packages
+      - run: chmod +x packages/llvm-linux-x64-gnu/bin/*
       - name: Build both targets
         run: |
-          sample=(--every "$EVERY" --shard "${{ matrix.shard }}/4")
+          sample=(--every "$EVERY" --shard "${{ matrix.shard }}/8")
           if test -n "$FILTER"; then sample+=(--filter "$FILTER"); fi
           node scripts/windows-arm64-lane.mjs build --target aarch64-windows-gnu --out lane/arm64 "${sample[@]}" &
           arm64=$!
@@ -134,7 +166,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [0, 1, 2, 3]
+        shard: [0, 1, 2, 3, 4, 5, 6, 7]
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
