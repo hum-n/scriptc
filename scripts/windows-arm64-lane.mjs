@@ -163,6 +163,7 @@ function runExe(dir, exe, env) {
       clearTimeout(timer);
       if (signal !== null && code === null) timedOut = true;
       resolveRun({
+        pid: child.pid,
         stdout: Buffer.concat(stdout),
         stderr: Buffer.concat(stderr),
         exit: code ?? -1,
@@ -179,6 +180,15 @@ const asArm64 = (text) =>
     .replaceAll("x86_64", "aarch64")
     .replaceAll("x64", "arm64")
     .replaceAll("AMD64", "ARM64");
+
+/** A run's output without what changes from run to run: the process id,
+ * which Node-style warnings print and programs put in file names, and the
+ * six random characters mkdtemp adds to a temporary folder's name. */
+const steady = (text, pid) =>
+  text
+    .replaceAll(/\(node:\d+\)/g, "(node:<pid>)")
+    .replaceAll(new RegExp(`\\b${pid}\\b`, "g"), "<pid>")
+    .replaceAll(/(\bTemp[\\/]+[^\\/\s'"]*?-)[A-Za-z0-9]{6}(?=[\\/'"\s]|$)/g, "$1XXXXXX");
 
 async function run() {
   if (args.arm64 === undefined || args.x64 === undefined || args.sources === undefined)
@@ -216,6 +226,12 @@ async function run() {
       try {
         expected = await once(args.x64);
         actual = await once(args.arm64);
+        // Programs that poll or race timers can run long on a busy runner;
+        // one that hangs on arm64 hangs again.
+        if (actual.timedOut) {
+          actual = await once(args.arm64);
+          result.retried = true;
+        }
       } catch (error) {
         result.status = "lane error";
         result.detail = String(error?.stack ?? error);
@@ -228,13 +244,13 @@ async function run() {
       if (result.status === undefined) {
         const same = (a, b) =>
           a.exit === b.exit && a.stdout.equals(b.stdout) && a.stderr.equals(b.stderr);
-        const sameAsArm64 = () =>
-          expected.exit === actual.exit &&
-          asArm64(expected.stdout.toString("latin1")) === actual.stdout.toString("latin1") &&
-          asArm64(expected.stderr.toString("latin1")) === actual.stderr.toString("latin1");
+        const alike = (stream) =>
+          asArm64(steady(expected[stream].toString("latin1"), expected.pid)) ===
+          steady(actual[stream].toString("latin1"), actual.pid);
+        const sameAsArm64 = () => expected.exit === actual.exit && alike("stdout") && alike("stderr");
         if (actual.timedOut) result.status = "arm64 timed out";
         else if (same(expected, actual)) result.status = actual.exit === program.exit ? "same" : "same, unexpected exit";
-        else if (sameAsArm64()) result.status = "same but for the architecture";
+        else if (sameAsArm64()) result.status = "same but for the architecture or the run";
         else {
           result.status = "differs";
           result.detail = [
@@ -245,6 +261,7 @@ async function run() {
             `arm64 stderr:\n${actual.stderr.toString("utf8").slice(0, 2000)}`,
           ].join("\n");
         }
+        if (result.retried && result.status.startsWith("same")) result.status += ", after one arm64 timeout";
       }
     }
     results.push(result);
