@@ -94,7 +94,8 @@ async function pool(items, jobs, task) {
 }
 
 async function build() {
-  if (args.target === undefined || args.out === undefined) throw new Error("build needs --target and --out");
+  if (args.target === undefined || args.out === undefined)
+    throw new Error("build needs --target and --out");
   process.env["SCRIPTC_TARGET"] = args.target;
   const { compile } = await import("../packages/compiler/dist/index.js");
   const out = resolve(args.out);
@@ -103,8 +104,9 @@ async function build() {
   const files = sample();
   for (const [index, file] of files.entries()) {
     const name = laneName(file);
-    const defines = programDefines(head(file));
-    const exitDirective = head(file)
+    const lines = head(file);
+    const defines = programDefines(lines);
+    const exitDirective = lines
       .map((line) => /^\/\/ @exit:\s*(\d+)\s*$/.exec(line))
       .find((match) => match !== null);
     const entry = {
@@ -125,12 +127,17 @@ async function build() {
     } catch (error) {
       entry.compileError = String(error?.stack ?? error);
     }
-    rmSync(workDir, { recursive: true, force: true });
+    clear(workDir);
     programs.push(entry);
-    console.log(`[${index + 1}/${files.length}] ${name}${entry.compileError ? " (did not build)" : ""}`);
+    console.log(
+      `[${index + 1}/${files.length}] ${name}${entry.compileError ? " (did not build)" : ""}`,
+    );
   }
-  rmSync(join(out, ".work"), { recursive: true, force: true });
-  writeFileSync(join(out, "manifest.json"), JSON.stringify({ target: args.target, programs }, null, 2));
+  clear(join(out, ".work"));
+  writeFileSync(
+    join(out, "manifest.json"),
+    JSON.stringify({ target: args.target, programs }, null, 2),
+  );
 }
 
 function sources() {
@@ -198,9 +205,13 @@ async function run() {
   if (args.arm64 === undefined || args.x64 === undefined || args.sources === undefined)
     throw new Error("run needs --arm64, --x64 and --sources");
   const arm = JSON.parse(readFileSync(join(args.arm64, "manifest.json"), "utf8"));
-  if (args.filter) arm.programs = arm.programs.filter((p) => new RegExp(args.filter).test(p.name));
+  const filter = args.filter ? new RegExp(args.filter) : null;
+  if (filter) arm.programs = arm.programs.filter((p) => filter.test(p.name));
   const x64 = new Map(
-    JSON.parse(readFileSync(join(args.x64, "manifest.json"), "utf8")).programs.map((p) => [p.name, p]),
+    JSON.parse(readFileSync(join(args.x64, "manifest.json"), "utf8")).programs.map((p) => [
+      p.name,
+      p,
+    ]),
   );
   const work = resolve("lane-work");
   clear(work);
@@ -210,7 +221,8 @@ async function run() {
     const oracle = x64.get(program.name);
     const result = { name: program.name };
     if (oracle === undefined) result.status = "missing x86_64 build";
-    else if (program.compileError !== undefined && oracle.compileError !== undefined) result.status = "neither built";
+    else if (program.compileError !== undefined && oracle.compileError !== undefined)
+      result.status = "neither built";
     else if (program.compileError !== undefined) {
       result.status = "arm64 did not build";
       result.detail = program.compileError;
@@ -222,7 +234,8 @@ async function run() {
         clear(dir);
         mkdirSync(dir, { recursive: true });
         const source = join(args.sources, program.name);
-        if (existsSync(source)) cpSync(source, join(dir, basename(program.name)), { recursive: true });
+        if (existsSync(source))
+          cpSync(source, join(dir, basename(program.name)), { recursive: true });
         cpSync(join(from, `${program.name}.exe`), join(dir, exe));
         return runExe(dir, exe, program.env);
       };
@@ -252,7 +265,8 @@ async function run() {
         const alike = (stream) =>
           asArm64(steady(expected[stream].toString("latin1"), expected.pid)) ===
           steady(actual[stream].toString("latin1"), actual.pid);
-        const sameAsArm64 = () => expected.exit === actual.exit && alike("stdout") && alike("stderr");
+        const sameAsArm64 = () =>
+          expected.exit === actual.exit && alike("stdout") && alike("stderr");
         if (actual.timedOut) {
           result.status = "arm64 timed out";
           result.detail = [
@@ -260,8 +274,8 @@ async function run() {
             `arm64 stdout before the timeout:\n${actual.stdout.toString("utf8").slice(0, 2000)}`,
             `arm64 stderr before the timeout:\n${actual.stderr.toString("utf8").slice(0, 2000)}`,
           ].join("\n");
-        }
-        else if (same(expected, actual)) result.status = actual.exit === program.exit ? "same" : "same, unexpected exit";
+        } else if (same(expected, actual))
+          result.status = actual.exit === program.exit ? "same" : "same, unexpected exit";
         else if (sameAsArm64()) result.status = "same but for the architecture or the run";
         else {
           result.status = "differs";
@@ -273,7 +287,8 @@ async function run() {
             `arm64 stderr:\n${actual.stderr.toString("utf8").slice(0, 2000)}`,
           ].join("\n");
         }
-        if (result.retried && result.status.startsWith("same")) result.status += ", after one arm64 timeout";
+        if (result.retried && result.status.startsWith("same"))
+          result.status += ", after one arm64 timeout";
       }
     }
     results.push(result);
@@ -283,7 +298,13 @@ async function run() {
   results.sort((a, b) => a.name.localeCompare(b.name));
   writeFileSync("results.json", JSON.stringify(results, null, 2));
 
-  const failing = new Set(["differs", "arm64 did not build", "arm64 timed out", "missing x86_64 build", "lane error"]);
+  const failing = new Set([
+    "differs",
+    "arm64 did not build",
+    "arm64 timed out",
+    "missing x86_64 build",
+    "lane error",
+  ]);
   const counts = Map.groupBy(results, (r) => r.status);
   const lines = [
     `## Windows arm64 lane: ${results.length} programs`,
@@ -293,7 +314,9 @@ async function run() {
     ...[...counts].map(([status, list]) => `| ${status} | ${list.length} |`),
     "",
   ];
-  for (const r of results.filter((r) => failing.has(r.status) || r.status === "same, unexpected exit"))
+  for (const r of results.filter(
+    (r) => failing.has(r.status) || r.status === "same, unexpected exit",
+  ))
     lines.push(
       `<details><summary>${r.name}: ${r.status}</summary>`,
       "",
@@ -305,7 +328,8 @@ async function run() {
     );
   const summary = lines.join("\n");
   console.log(summary);
-  if (process.env["GITHUB_STEP_SUMMARY"]) appendFileSync(process.env["GITHUB_STEP_SUMMARY"], summary);
+  if (process.env["GITHUB_STEP_SUMMARY"])
+    appendFileSync(process.env["GITHUB_STEP_SUMMARY"], summary);
   if (results.some((r) => failing.has(r.status))) process.exitCode = 1;
 }
 
