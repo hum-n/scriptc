@@ -18,9 +18,13 @@ on:
       filter:
         description: Only corpus paths that match this regular expression
         default: ""
+      lanes:
+        description: Run only the arm64 Windows step, on the builds of this earlier run (its id)
+        default: ""
 
 permissions:
   contents: read
+  actions: read
 
 concurrency:
   group: windows-arm64-lane
@@ -33,6 +37,7 @@ env:
 jobs:
   packs:
     name: Helper and runtime packs
+    if: ${{ (inputs.lanes || '') == '' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     env:
@@ -77,6 +82,7 @@ jobs:
   unit:
     name: Unit tests
     needs: packs
+    if: ${{ (inputs.lanes || '') == '' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     env:
@@ -116,6 +122,7 @@ jobs:
   build:
     name: Cross-compile shard ${{ matrix.shard }}
     needs: packs
+    if: ${{ (inputs.lanes || '') == '' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     strategy:
@@ -161,6 +168,7 @@ jobs:
   run:
     name: Run shard ${{ matrix.shard }} on arm64 Windows
     needs: build
+    if: ${{ !cancelled() && (needs.build.result == 'success' || (inputs.lanes || '') != '') }}
     runs-on: windows-11-arm
     timeout-minutes: 60
     strategy:
@@ -180,6 +188,13 @@ jobs:
         with:
           name: lane-${{ matrix.shard }}
           path: lane
+          run-id: ${{ inputs.lanes || github.run_id }}
+          github-token: ${{ github.token }}
+      # Defender scans each new .exe as it starts, which slows the runs and
+      # holds the file after the program exits.
+      - name: Leave the workspace to the lane
+        continue-on-error: true
+        run: Add-MpPreference -ExclusionPath $env:GITHUB_WORKSPACE
       - name: Compare arm64 with x86_64
         run: node scripts/windows-arm64-lane.mjs run --arm64 lane/arm64 --x64 lane/x64 --sources lane/sources --jobs 4
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2

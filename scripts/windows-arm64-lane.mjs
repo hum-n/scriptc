@@ -79,6 +79,11 @@ function sample() {
     .filter((_, index) => index % shards === shard);
 }
 
+/** Deletes a path the way Windows allows: a program that just exited, or
+ * Defender scanning a new .exe, holds its file for a moment, so retry. */
+const clear = (path) =>
+  rmSync(path, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+
 /** Runs `task` over `items`, `jobs` at a time. */
 async function pool(items, jobs, task) {
   let next = 0;
@@ -183,7 +188,7 @@ async function run() {
     JSON.parse(readFileSync(join(args.x64, "manifest.json"), "utf8")).programs.map((p) => [p.name, p]),
   );
   const work = resolve("lane-work");
-  rmSync(work, { recursive: true, force: true });
+  clear(work);
   const results = [];
   let done = 0;
   await pool(arm.programs, Number(args.jobs), async (program) => {
@@ -199,45 +204,57 @@ async function run() {
       const dir = join(work, program.name);
       const exe = `${basename(program.name)}.exe`;
       const once = async (from) => {
-        rmSync(dir, { recursive: true, force: true });
+        clear(dir);
         mkdirSync(dir, { recursive: true });
         const source = join(args.sources, program.name);
         if (existsSync(source)) cpSync(source, join(dir, basename(program.name)), { recursive: true });
         cpSync(join(from, `${program.name}.exe`), join(dir, exe));
         return runExe(dir, exe, program.env);
       };
-      const expected = await once(args.x64);
-      const actual = await once(args.arm64);
-      rmSync(dir, { recursive: true, force: true });
-      const same = (a, b) =>
-        a.exit === b.exit && a.stdout.equals(b.stdout) && a.stderr.equals(b.stderr);
-      const sameAsArm64 = () =>
-        expected.exit === actual.exit &&
-        asArm64(expected.stdout.toString("latin1")) === actual.stdout.toString("latin1") &&
-        asArm64(expected.stderr.toString("latin1")) === actual.stderr.toString("latin1");
-      if (actual.timedOut) result.status = "arm64 timed out";
-      else if (same(expected, actual)) result.status = actual.exit === program.exit ? "same" : "same, unexpected exit";
-      else if (sameAsArm64()) result.status = "same but for the architecture";
-      else {
-        result.status = "differs";
-        result.detail = [
-          `exit: x86_64 ${expected.exit}, arm64 ${actual.exit}`,
-          `x86_64 stdout:\n${expected.stdout.toString("utf8").slice(0, 2000)}`,
-          `arm64 stdout:\n${actual.stdout.toString("utf8").slice(0, 2000)}`,
-          `x86_64 stderr:\n${expected.stderr.toString("utf8").slice(0, 2000)}`,
-          `arm64 stderr:\n${actual.stderr.toString("utf8").slice(0, 2000)}`,
-        ].join("\n");
+      let expected;
+      let actual;
+      try {
+        expected = await once(args.x64);
+        actual = await once(args.arm64);
+      } catch (error) {
+        result.status = "lane error";
+        result.detail = String(error?.stack ?? error);
+      }
+      try {
+        clear(dir);
+      } catch {
+        // A program left something running there; the next program's folder is its own.
+      }
+      if (result.status === undefined) {
+        const same = (a, b) =>
+          a.exit === b.exit && a.stdout.equals(b.stdout) && a.stderr.equals(b.stderr);
+        const sameAsArm64 = () =>
+          expected.exit === actual.exit &&
+          asArm64(expected.stdout.toString("latin1")) === actual.stdout.toString("latin1") &&
+          asArm64(expected.stderr.toString("latin1")) === actual.stderr.toString("latin1");
+        if (actual.timedOut) result.status = "arm64 timed out";
+        else if (same(expected, actual)) result.status = actual.exit === program.exit ? "same" : "same, unexpected exit";
+        else if (sameAsArm64()) result.status = "same but for the architecture";
+        else {
+          result.status = "differs";
+          result.detail = [
+            `exit: x86_64 ${expected.exit}, arm64 ${actual.exit}`,
+            `x86_64 stdout:\n${expected.stdout.toString("utf8").slice(0, 2000)}`,
+            `arm64 stdout:\n${actual.stdout.toString("utf8").slice(0, 2000)}`,
+            `x86_64 stderr:\n${expected.stderr.toString("utf8").slice(0, 2000)}`,
+            `arm64 stderr:\n${actual.stderr.toString("utf8").slice(0, 2000)}`,
+          ].join("\n");
+        }
       }
     }
     results.push(result);
     done += 1;
     console.log(`[${done}/${arm.programs.length}] ${program.name}: ${result.status}`);
   });
-  rmSync(work, { recursive: true, force: true });
   results.sort((a, b) => a.name.localeCompare(b.name));
   writeFileSync("results.json", JSON.stringify(results, null, 2));
 
-  const failing = new Set(["differs", "arm64 did not build", "arm64 timed out", "missing x86_64 build"]);
+  const failing = new Set(["differs", "arm64 did not build", "arm64 timed out", "missing x86_64 build", "lane error"]);
   const counts = Map.groupBy(results, (r) => r.status);
   const lines = [
     `## Windows arm64 lane: ${results.length} programs`,
