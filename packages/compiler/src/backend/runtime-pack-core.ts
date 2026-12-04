@@ -634,6 +634,25 @@ export function selectedRuntimeUnits(
     .map((unit) => ({ source: unit.source, variant: selectVariant(unit, features) }));
 }
 
+/** Why `flavor` of `manifest` cannot link a program that calls into
+ * Node.js, or null. Node islands enter Node's stack through a context switch
+ * written per architecture (scr_node_island.c), and a pack whose target has
+ * none (windows-arm64-msvc) leaves the island units out: say so instead of
+ * linking a program whose island calls would go undefined. Island builds
+ * ask this before they look for a libnode pack (executable/islands.ts), and
+ * selection asks it again for the flavor it links. */
+export function nodeIslandRefusal(
+  manifest: Pick<RuntimePackManifest, "target">,
+  flavor: { runtime_units: readonly { source: string }[] },
+): RuntimePackError | null {
+  if (flavor.runtime_units.some((unit) => unit.source === "scr_node_island.c")) return null;
+  return new RuntimePackError(
+    `the ${manifest.target.name} runtime pack has no Node island support: it ships no Node island objects, so a program that runs code in Node.js (@scriptc/node) cannot link for this target`,
+    "unsupported",
+    `Node islands switch to Node's stack with code written per architecture, and on Windows only x64 has it, so windows-x64-msvc is the only Windows pack that carries them. The @scriptc/node use may be reached through the import graph (possibly a dependency's), not necessarily at this site: build for x86_64-windows-gnu, or remove the @scriptc/node use from the program's graph.`,
+  );
+}
+
 /** Selection is deterministic and independent of installation paths. Both
  * hosts verify and privately stage exactly these artifacts before linking. */
 export function selectRuntimePackArtifacts(
@@ -667,6 +686,10 @@ export function selectRuntimePackArtifacts(
       "unsupported",
       `ICU is C++, and only the linux-x64-gnu pack builds it. Intl is reached here through the import graph (possibly a dependency's), not necessarily at this site: build for x86_64-linux-gnu with @scriptc/runtime-linux-x64-gnu, or remove the Intl use from the program's graph. scriptc coverage lists the Intl members a program reaches.`,
     );
+  if (features.nodeIsland === true) {
+    const refusal = nodeIslandRefusal(manifest, selectedFlavor);
+    if (refusal !== null) throw refusal;
+  }
   return {
     features,
     runtime: selectedRuntimeUnits(selectedFlavor, features).map(({ variant }) => variant),
