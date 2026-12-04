@@ -35,11 +35,17 @@ env:
   FILTER: ${{ inputs.filter || '' }}
 
 jobs:
+  # One job per pack, so a runtime change rebuilds the three side by side.
+  # Each restores or builds the Linux helper, which compiles a pack's speed
+  # units; it is a static executable, so the jobs below need no LLVM.
   packs:
-    name: Helper and runtime packs
+    name: Pack ${{ matrix.target }}
     if: ${{ (inputs.lanes || '') == '' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 60
+    strategy:
+      matrix:
+        target: [linux-x64-gnu, win32-arm64-msvc, win32-x64-msvc]
     env:
       SCRIPTC_CC: zigcc
       SCRIPTC_BUILD_CROSS: "1"
@@ -59,25 +65,27 @@ jobs:
       - uses: ./.github/actions/native-packages
         with:
           target: linux-x64-gnu
+          runtime: ${{ matrix.target == 'linux-x64-gnu' }}
       - uses: ./.github/actions/native-packages
+        if: matrix.target != 'linux-x64-gnu'
         with:
-          target: win32-arm64-msvc
+          target: ${{ matrix.target }}
           helper: "false"
-      - uses: ./.github/actions/native-packages
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: matrix.target == 'linux-x64-gnu'
         with:
-          target: win32-x64-msvc
-          helper: "false"
-      # The helper is a static executable, so the jobs below need no LLVM.
+          name: helper
+          retention-days: 3
+          path: packages/llvm-linux-x64-gnu/bin
+      # Paths inside an artifact start below the folder its files share, so
+      # each pack downloads into packages/runtime-<target> by name.
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: packs
+          name: pack-${{ matrix.target }}
           retention-days: 3
           path: |
-            packages/llvm-linux-x64-gnu/bin
-            packages/runtime-win32-arm64-msvc/artifacts
-            packages/runtime-win32-arm64-msvc/runtime-pack.json
-            packages/runtime-win32-x64-msvc/artifacts
-            packages/runtime-win32-x64-msvc/runtime-pack.json
+            packages/runtime-${{ matrix.target }}/artifacts
+            packages/runtime-${{ matrix.target }}/runtime-pack.json
 
   unit:
     name: Unit tests
@@ -100,15 +108,22 @@ jobs:
       - uses: ./.github/actions/zig
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
-          name: packs
-          path: packages
+          name: helper
+          path: packages/llvm-linux-x64-gnu/bin
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: pack-linux-x64-gnu
+          path: packages/runtime-linux-x64-gnu
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: pack-win32-arm64-msvc
+          path: packages/runtime-win32-arm64-msvc
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: pack-win32-x64-msvc
+          path: packages/runtime-win32-x64-msvc
       # Artifacts drop the executable bit.
       - run: chmod +x packages/llvm-linux-x64-gnu/bin/*
-      # Restored from the cache the packs job saved.
-      - uses: ./.github/actions/native-packages
-        with:
-          target: linux-x64-gnu
-          helper: "false"
       - run: pnpm build
       - run: >-
           pnpm exec vitest run
@@ -145,8 +160,16 @@ jobs:
       - run: pnpm build
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
-          name: packs
-          path: packages
+          name: helper
+          path: packages/llvm-linux-x64-gnu/bin
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: pack-win32-arm64-msvc
+          path: packages/runtime-win32-arm64-msvc
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: pack-win32-x64-msvc
+          path: packages/runtime-win32-x64-msvc
       - run: chmod +x packages/llvm-linux-x64-gnu/bin/*
       - name: Build both targets
         run: |
