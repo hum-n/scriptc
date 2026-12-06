@@ -20798,6 +20798,41 @@ export class Lowerer {
     return this.unions.armTag(unionId, arm);
   }
 
+  /** The record arm of `def` whose fields are exactly the keys an object
+   * literal writes, when one arm alone has them; null for spreads, methods,
+   * accessors, computed names, and a value that may be undefined, which
+   * leaves its key out as far as the union is concerned. */
+  private writtenKeysArm(
+    node: ts.ObjectLiteralExpression,
+    def: IrUnionDef,
+  ): (IrType & { kind: "record" }) | null {
+    const keys: string[] = [];
+    for (const property of node.properties.nodes) {
+      if (!ts.isPropertyAssignment(property) && !ts.isShorthandPropertyAssignment(property))
+        return null;
+      if (!ts.isIdentifier(property.name) && !ts.isStringLiteral(property.name)) return null;
+      const value = this.typeOf(
+        ts.isPropertyAssignment(property) ? property.initializer : property.name,
+      );
+      const parts = value.isUnionType() ? ts.constituentTypes(value) : [value];
+      const absent =
+        ts.TypeFlags.Undefined | ts.TypeFlags.Void | ts.TypeFlags.Any | ts.TypeFlags.Unknown;
+      if (parts.some((part) => (part.flags & absent) !== 0)) return null;
+      keys.push(property.name.text);
+    }
+    const written = keys.sort().join("\0");
+    const arms = def.arms.filter(
+      (arm): arm is IrType & { kind: "record" } =>
+        arm.kind === "record" &&
+        this.shapes
+          .get(arm.shapeId)
+          ?.fields.map((field) => field.name)
+          .sort()
+          .join("\0") === written,
+    );
+    return arms.length === 1 ? arms[0]! : null;
+  }
+
   /** Literal ownership depends only on the union contract and record layouts.
    * Recheck it when recursive placeholders close, not for every literal. */
   literalUnionArm(
@@ -23012,6 +23047,19 @@ export class Lowerer {
           const arm = values && this.literalUnionArm(def.id, values);
           if (arm) return this.coerceInto(node, this.lowerObjectLiteral(node, arm), expected);
         }
+      } else if (def) {
+        // No discriminant: the one record arm whose fields are exactly the
+        // literal's written keys (`[{ a: "x" }, { b: "y" }]` typed `({ a } |
+        // { b })[]`). The literal builds in its checker context's layout,
+        // which can fit several arms by width, so it narrows to its own arm
+        // first: the keys it drops are ones the literal never wrote.
+        const arm = this.writtenKeysArm(node, def);
+        if (arm)
+          return this.coerceInto(
+            node,
+            this.coerceInto(node, this.lowerObjectLiteral(node, arm), arm),
+            expected,
+          );
       }
     }
     // An OBJECT LITERAL against a checked-dynamic slot in a JS file (the
